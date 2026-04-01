@@ -79,11 +79,14 @@ class DataSimulator:
             random.gauss(cfg["competitor_price_mean"], cfg["competitor_price_mean"] * 0.03),
         )
 
-        # Ad spend: Gaussian around initial budget (can drift ±15 %)
-        ad_spend_per_sku = max(
+        # Ad spend: total daily budget with Gaussian noise (±15 %)
+        total_ad_budget = max(
             0.0,
             random.gauss(cfg["ad_budget_init"], cfg["ad_budget_init"] * 0.15),
         )
+
+        # Per-unit ad cost = total budget / units sold this tick (guard div-by-zero)
+        ad_spend_per_sku = (total_ad_budget / sales_velocity) if sales_velocity > 0 else 0.0
 
         # Platform fees: ~12 % of listing price with small noise
         platform_fees = listing_price * random.gauss(0.12, 0.005)

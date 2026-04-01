@@ -124,7 +124,7 @@ def force_analysis_node(state: BrainAgentState) -> dict:
     run_data_analysis as its very first tool invocation."""
     return {
         "messages": [
-            SystemMessage(content=(
+            HumanMessage(content=(
                 "IMPORTANT: You are in rules mode. "
                 "Your FIRST action MUST be to call run_data_analysis. "
                 "Do not call any other tool before completing data analysis."
