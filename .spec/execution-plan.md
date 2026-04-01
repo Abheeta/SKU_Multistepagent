@@ -4,13 +4,13 @@ Tasks are ordered by dependency. Each step is self-contained and verifiable.
 
 ---
 
-## 1. Scaffold project structure + dependencies
+## 1. Scaffold project structure + dependencies [Done]
 
 Create all empty `__init__.py` files and the directory skeleton (`simulator/`, `platform_apis/`, `rules_engine/`, `agents/`, `utils/`). Add `requirements.txt` with pinned versions. Add `.env` with placeholder `GOOGLE_API_KEY`. Verify `uv venv .venv && uv pip install -r requirements.txt` succeeds.
 
 ---
 
-## 2. `utils/logger.py` — AgentLogger
+## 2. `utils/logger.py` — AgentLogger [Done]
 
 Implement the `AgentLogger` class and the module-level `logger` singleton. Methods: `tick()`, `startup()`, `rule()`, `start()`, `done()`, `error()`, `step()`, `approval_box()`, `brain_start/done/error()`, `manager_prompt()`, `approval_prompt()`. Include the `threading.Lock` for stdout safety and `NO_COLOR` support. Define agent name constants. See `cli-ux.md` for the full format spec.
 
