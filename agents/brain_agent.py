@@ -37,8 +37,7 @@ from utils.logger import AGENT_BRAIN, logger
 # LLM setup (module-level so the binding is created once)
 # ---------------------------------------------------------------------------
 
-_llm = ChatGoogleGenerativeAI(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
-_llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS)
+_llm_with_tools = None  # lazy — initialized in _build_brain_graph() after load_dotenv()
 
 # ---------------------------------------------------------------------------
 # System prompt
@@ -197,6 +196,11 @@ def should_continue(state: BrainAgentState) -> Literal["tools", "end"]:
 
 def _build_brain_graph(checkpointer: MemorySaver):
     """Construct and compile the BrainAgent StateGraph with the given checkpointer."""
+    global _llm_with_tools
+    if _llm_with_tools is None:
+        _llm = ChatGoogleGenerativeAI(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
+        _llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS)
+
     builder = StateGraph(BrainAgentState)
 
     builder.add_node("classify_mode_node", classify_mode_node)
