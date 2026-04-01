@@ -58,25 +58,25 @@ Define all TypedDicts: `SKURow`, `ProposedAction`, `DataAnalysisState`, `Reprici
 
 ---
 
-## 10. `agents/data_analysis_agent.py`
+## 10. `agents/data_analysis_agent.py` [Done]
 
 Implement the four internal `@tool` functions (`get_historical_data`, `calculate_stats`, `compare_periods`, `compute_metrics`). Build the `model → should_continue → tools` graph with ephemeral `MemorySaver`. Implement `build_graph()` and `run()` with final message parsing. Call `logger.start/done/step` with `depth=1` and `agent=AGENT_ANALYSIS`.
 
 ---
 
-## 11. `agents/repricing_agent.py`
+## 11. `agents/repricing_agent.py` [Done]
 
 Implement internal tools (`get_current_price`, `set_price`) wrapping the `repricing_api` singleton via lazy import. Build the identical model → conditional → tool graph. Implement `build_graph()` and `run()` returning `{action_taken, old_price, new_price, success, notes}`. Call `logger.start/done/error` with `depth=1` and `agent=AGENT_REPRICE`.
 
 ---
 
-## 12. `agents/ad_spend_agent.py`
+## 12. `agents/ad_spend_agent.py` [Done]
 
 Implement internal tools (`get_campaign_status`, `set_daily_budget`, `pause_campaign`, `scale_campaign`) wrapping `ad_spend_api` via lazy import. Build graph and implement `build_graph()` and `run()` returning `{action_taken, old_budget, new_budget, success, notes}`. Call `logger.start/done/error` with `depth=1` and `agent=AGENT_ADSPEND`.
 
 ---
 
-## 13. `agents/approval_agent.py`
+## 13. `agents/approval_agent.py` [Done]
 
 Implement the HITL approval flow: `present_plan_node` with `interrupt()`, `model_node`, `tool_node` with `request_plan_revision` tool, and the routing logic. Implement `get_approval_graph()` (module-level singleton with dedicated `MemorySaver`) and `run_approval()` with the `GraphInterrupt` catch → `input()` → `Command(resume=...)` loop. Use `logger.approval_box()` for the plan display and `logger.approval_prompt()` for manager input — no bare `print()` or `input()` calls.
 
