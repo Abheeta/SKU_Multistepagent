@@ -82,13 +82,13 @@ Implement the HITL approval flow: `present_plan_node` with `interrupt()`, `model
 
 ---
 
-## 14. `agents/sub_agent_tools.py`
+## 14. `agents/sub_agent_tools.py` [Done]
 
 Define the four `@tool` wrappers (`run_data_analysis`, `run_repricing`, `run_ad_spend`, `request_approval`) as thin delegates to each agent's `run()` / `run_approval()`. Generate `uuid`-based `thread_id` in `request_approval`. Export `BRAIN_AGENT_TOOLS` list.
 
 ---
 
-## 15. `agents/brain_agent.py`
+## 15. `agents/brain_agent.py` [Done]
 
 Implement nodes: `classify_mode_node`, `force_analysis_node`, `model_node` (LLM with `BRAIN_AGENT_TOOLS`), `tool_node`, `finalize_node`. Wire the full graph with `route_after_classify()` and `should_continue()` routing. Write the system prompt covering all three request types and revision-cycle enforcement. Implement `get_brain_graph()` (singleton with persistent `MemorySaver`) and `invoke_brain_agent()`. Call `logger.brain_start/done/error()` at the entry and exit of `invoke_brain_agent()`.
 
