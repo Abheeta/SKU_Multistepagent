@@ -16,19 +16,19 @@ Implement the `AgentLogger` class and the module-level `logger` singleton. Metho
 
 ---
 
-## 3. `config.py` — constants and SKU/platform data
+## 3. `config.py` — constants and SKU/platform data [Done]
 
 Define `TICK_INTERVAL_SECONDS`, `HISTORY_BUFFER_SIZE`, `DEFAULT_HISTORY_WINDOW`, `MAX_APPROVAL_CYCLES`, `LLM_MODEL_NAME`, `LLM_TEMPERATURE`, `SKU_IDS`, `PLATFORMS`, and `SKU_PLATFORM_CONFIG` (baseline params for all 4 SKU × 2 platform combinations). No rules yet.
 
 ---
 
-## 4. `config.py` — rule definitions
+## 4. `config.py` — rule definitions [Done]
 
 Add `HARD_RULES` (HR-01, HR-02, HR-03) and `AMBIGUOUS_RULES` (AR-01 through AR-04) with their `condition` lambdas and, for hard rules, `action_type` + `action_params` lambdas. Smoke-test each condition lambda against a sample row dict.
 
 ---
 
-## 5. `simulator/data_simulator.py`
+## 5. `simulator/data_simulator.py` [Done]
 
 Implement `DataSimulator`: threaded `_run_loop()`, `_generate_row()` with Gaussian noise and all derived field formulas (`contribution_margin`, `roas`, `true_roas`, `velocity_drop_pct`), `get_history()` with `"ALL"` support, `get_latest()`, thread-safe deque buffers, and the module-level `simulator` singleton.
 
