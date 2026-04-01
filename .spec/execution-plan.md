@@ -34,25 +34,25 @@ Implement `DataSimulator`: threaded `_run_loop()`, `_generate_row()` with Gaussi
 
 ---
 
-## 6. `platform_apis/repricing_api.py`
+## 6. `platform_apis/repricing_api.py` [Done]
 
 Implement `RepricingAPI`: `_prices` dict seeded from `SKU_PLATFORM_CONFIG`, `set_price()` with MAP guardrail, `get_current_price()`, threading lock, and the module-level `repricing_api` singleton.
 
 ---
 
-## 7. `platform_apis/ad_spend_api.py`
+## 7. `platform_apis/ad_spend_api.py` [Done]
 
 Implement `AdSpendAPI`: `_campaigns` dict seeded from `SKU_PLATFORM_CONFIG`, `set_daily_budget()`, `pause_campaign()`, `scale_campaign()` (with clamp), `get_campaign_status()`, threading lock, and the module-level `ad_spend_api` singleton.
 
 ---
 
-## 8. `rules_engine/rules_engine.py`
+## 8. `rules_engine/rules_engine.py` [Done]
 
 Implement `RulesEngine`: takes injected API singletons and `ambiguous_queue`, `evaluate()` that checks hard rules first (fires via `_fire_hard_rule()`, skips on match) then checks ambiguous rules (puts first matching trigger dict in queue). Use `logger.rule()` for all output — no bare `print()` calls.
 
 ---
 
-## 9. `agents/state_types.py`
+## 9. `agents/state_types.py` [Done]
 
 Define all TypedDicts: `SKURow`, `ProposedAction`, `DataAnalysisState`, `RepricingAgentState`, `AdSpendAgentState`, `ApprovalState`, `BrainAgentState`. Use `Annotated[list[BaseMessage], operator.add]` for all `messages` fields.
 
