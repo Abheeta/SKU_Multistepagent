@@ -4,7 +4,7 @@
 # Timing / buffer constants
 # ---------------------------------------------------------------------------
 
-TICK_INTERVAL_SECONDS: int = 5
+TICK_INTERVAL_SECONDS: int = 120
 HISTORY_BUFFER_SIZE: int = 500
 DEFAULT_HISTORY_WINDOW: int = 50
 MAX_APPROVAL_CYCLES: int = 3

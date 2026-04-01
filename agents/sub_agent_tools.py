@@ -17,7 +17,6 @@ def run_data_analysis(sku_id: str, platform: str, question: str, context_row: st
         A string containing the analysis result.
     """
     from agents.data_analysis_agent import run
-    import json
     context = {}
     if context_row:
         try:
@@ -28,55 +27,100 @@ def run_data_analysis(sku_id: str, platform: str, question: str, context_row: st
     return json.dumps(result)
 
 
-@tool
-def run_repricing(sku_id: str, platform: str, instruction: str, current_data: str = "") -> str:
-    """Run the Repricing Agent to execute a pricing instruction.
+# ---------------------------------------------------------------------------
+# Repricing tools — call the API directly (no sub-agent LLM loop)
+# ---------------------------------------------------------------------------
 
-    Args:
-        sku_id: The SKU identifier.
-        platform: The platform identifier.
-        instruction: Natural language instruction (e.g. 'reduce price by 5%').
-        current_data: Optional JSON string of current SKU data for context.
+@tool
+def get_current_price(sku_id: str, platform: str) -> str:
+    """Get the current listing price and MAP for a SKU-platform pair.
 
     Returns:
-        A JSON string with {action_taken, old_price, new_price, success, notes}.
+        JSON string with {sku_id, platform, current_price, map_price, timestamp}.
     """
-    from agents.repricing_agent import run
-    import json
-    data = {}
-    if current_data:
-        try:
-            data = json.loads(current_data)
-        except Exception:
-            pass
-    result = run(sku_id, platform, instruction, data)
+    from platform_apis.repricing_api import repricing_api
+    result = repricing_api.get_current_price(sku_id, platform)
     return json.dumps(result)
 
 
 @tool
-def run_ad_spend(sku_id: str, platform: str, instruction: str, current_data: str = "") -> str:
-    """Run the Ad Spend Agent to execute a campaign budget instruction.
+def set_price(sku_id: str, platform: str, new_price: float) -> str:
+    """Set a new listing price for a SKU-platform pair.
+
+    The API will reject any price below the MAP (minimum advertised price).
 
     Args:
         sku_id: The SKU identifier.
         platform: The platform identifier.
-        instruction: Natural language instruction (e.g. 'pause the campaign').
-        current_data: Optional JSON string of current SKU data for context.
+        new_price: The new listing price in USD.
 
     Returns:
-        A JSON string with {action_taken, old_budget, new_budget, success, notes}.
+        JSON string with {success, old_price, new_price, timestamp, rejection_reason}.
     """
-    from agents.ad_spend_agent import run
-    import json
-    data = {}
-    if current_data:
-        try:
-            data = json.loads(current_data)
-        except Exception:
-            pass
-    result = run(sku_id, platform, instruction, data)
+    from platform_apis.repricing_api import repricing_api
+    result = repricing_api.set_price(sku_id, platform, new_price)
     return json.dumps(result)
 
+
+# ---------------------------------------------------------------------------
+# Ad spend tools — call the API directly (no sub-agent LLM loop)
+# ---------------------------------------------------------------------------
+
+@tool
+def get_campaign_status(sku_id: str, platform: str) -> str:
+    """Get the current campaign status and budget for a SKU-platform pair.
+
+    Returns:
+        JSON string with {sku_id, platform, budget, status, buy_box_status, timestamp}.
+    """
+    from platform_apis.ad_spend_api import ad_spend_api
+    result = ad_spend_api.get_campaign_status(sku_id, platform)
+    return json.dumps(result)
+
+
+@tool
+def set_daily_budget(sku_id: str, platform: str, budget: float) -> str:
+    """Set the daily ad budget for a SKU-platform campaign.
+
+    Setting budget > 0 automatically activates the campaign.
+
+    Returns:
+        JSON string with {success, old_budget, new_budget, timestamp}.
+    """
+    from platform_apis.ad_spend_api import ad_spend_api
+    result = ad_spend_api.set_daily_budget(sku_id, platform, budget)
+    return json.dumps(result)
+
+
+@tool
+def pause_campaign(sku_id: str, platform: str) -> str:
+    """Pause the ad campaign for a SKU-platform pair (sets budget to 0).
+
+    Returns:
+        JSON string with {success, sku_id, platform, status, timestamp}.
+    """
+    from platform_apis.ad_spend_api import ad_spend_api
+    result = ad_spend_api.pause_campaign(sku_id, platform)
+    return json.dumps(result)
+
+
+@tool
+def scale_campaign(sku_id: str, platform: str, multiplier: float) -> str:
+    """Scale the current ad budget by a multiplier (e.g. 1.5 = +50%, 0.8 = -20%).
+
+    Multiplier is clamped above 0.
+
+    Returns:
+        JSON string with {success, old_budget, new_budget, multiplier, timestamp}.
+    """
+    from platform_apis.ad_spend_api import ad_spend_api
+    result = ad_spend_api.scale_campaign(sku_id, platform, multiplier)
+    return json.dumps(result)
+
+
+# ---------------------------------------------------------------------------
+# Approval tool
+# ---------------------------------------------------------------------------
 
 @tool
 def request_approval(plan: str, reasoning: str, evidence: str, proposed_actions: str) -> str:
@@ -92,11 +136,9 @@ def request_approval(plan: str, reasoning: str, evidence: str, proposed_actions:
         A JSON string with {approved: bool, revision_reason: str}.
     """
     from agents.approval_agent import run_approval
-    import uuid, json
 
     thread_id = str(uuid.uuid4())
 
-    # Parse proposed_actions from JSON string
     actions = []
     if proposed_actions:
         try:
@@ -104,7 +146,6 @@ def request_approval(plan: str, reasoning: str, evidence: str, proposed_actions:
         except Exception:
             actions = [{"type": "unknown", "instruction": proposed_actions}]
 
-    # Parse evidence into a list
     evidence_list = [e.strip() for e in evidence.replace("|", ",").split(",") if e.strip()]
 
     result = run_approval(
@@ -117,4 +158,13 @@ def request_approval(plan: str, reasoning: str, evidence: str, proposed_actions:
     return json.dumps(result)
 
 
-BRAIN_AGENT_TOOLS = [run_data_analysis, run_repricing, run_ad_spend, request_approval]
+BRAIN_AGENT_TOOLS = [
+    run_data_analysis,
+    get_current_price,
+    set_price,
+    get_campaign_status,
+    set_daily_budget,
+    pause_campaign,
+    scale_campaign,
+    request_approval,
+]
