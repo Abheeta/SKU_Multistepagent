@@ -10,6 +10,7 @@ Flow:
 from agents.state_types import ApprovalState
 from utils.logger import logger, AGENT_APPROVAL
 from config import LLM_MODEL_NAME, LLM_TEMPERATURE, MAX_APPROVAL_CYCLES
+from utils.rate_limiter import rate_limiter
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
@@ -74,6 +75,7 @@ def present_plan_node(state: ApprovalState) -> dict:
 
 def model_node(state: ApprovalState) -> dict:
     """Invoke the LLM to evaluate the manager's response."""
+    rate_limiter.throttle()
     response = llm_with_tools.invoke(state["messages"])
     return {"messages": [response]}
 

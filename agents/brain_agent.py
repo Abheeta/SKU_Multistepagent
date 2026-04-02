@@ -19,6 +19,7 @@ invoke_brain_agent(trigger: dict) -> str
 """
 
 import json
+import threading
 import uuid
 from typing import Literal
 
@@ -32,6 +33,7 @@ from agents.state_types import BrainAgentState
 from agents.sub_agent_tools import BRAIN_AGENT_TOOLS
 from config import LLM_MODEL_NAME, LLM_TEMPERATURE, MAX_APPROVAL_CYCLES
 from utils.logger import AGENT_BRAIN, logger
+from utils.rate_limiter import rate_limiter
 
 # ---------------------------------------------------------------------------
 # LLM setup (module-level so the binding is created once)
@@ -61,8 +63,9 @@ MANDATORY workflow:
 ## 2. Manager informational query (request_type="informational")
 Manager is asking a question about metrics or data.
 Workflow:
-  1. Call run_data_analysis to answer the question.
+  1. Call run_data_analysis ONCE (with sku_id="ALL", platform="ALL" unless the query specifies otherwise).
   2. Return the analysis result directly — NO approval needed.
+  Do NOT call run_data_analysis multiple times for the same query.
 
 ## 3. Manager action request (request_type="action")
 Manager wants to execute a pricing or ad spend change.
@@ -142,6 +145,7 @@ def force_analysis_node(state: BrainAgentState) -> dict:
 def model_node(state: BrainAgentState) -> dict:
     """Core ReAct node: invokes the LLM (with tools bound) over the full message
     history and appends the resulting AIMessage."""
+    rate_limiter.throttle()
     response = _llm_with_tools.invoke(state["messages"])
     return {"messages": [response]}
 
@@ -205,7 +209,7 @@ def _build_brain_graph(checkpointer: MemorySaver):
     global _llm_with_tools
     if _llm_with_tools is None:
         _llm = ChatGoogleGenerativeAI(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
-        _llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS)
+        _llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS, parallel_tool_calls=False)
 
     builder = StateGraph(BrainAgentState)
 
@@ -249,6 +253,7 @@ def _build_brain_graph(checkpointer: MemorySaver):
 
 _brain_graph = None
 _brain_memory = None
+_invoke_lock = threading.Lock()  # only one Brain Agent invocation at a time
 
 
 def get_brain_graph():
@@ -281,6 +286,12 @@ def invoke_brain_agent(trigger: dict) -> str:
         The final text output produced by the agent, or an error message string
         if an exception was raised during graph execution.
     """
+    with _invoke_lock:
+        return _run_brain_agent(trigger)
+
+
+def _run_brain_agent(trigger: dict) -> str:
+    """Internal implementation — called only while _invoke_lock is held."""
     graph, _ = get_brain_graph()
     thread_id = str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}

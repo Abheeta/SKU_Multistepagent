@@ -31,7 +31,50 @@ from utils.logger import logger
 
 
 # ---------------------------------------------------------------------------
-# Tick processor
+# Tick logic (shared between first tick and the recurring loop)
+# ---------------------------------------------------------------------------
+
+def _do_tick(
+    tick_counter: int,
+    sim,
+    rules_engine: RulesEngine,
+    ambiguous_queue: queue.Queue,
+) -> None:
+    """Evaluate all SKU-platform rows, print aggregated summary, process one AR trigger."""
+    logger.tick(tick_counter)
+
+    results = []
+    for sku_id in SKU_IDS:
+        for platform in PLATFORMS:
+            row = sim.get_latest(sku_id, platform)
+            if row is not None:
+                result = rules_engine.evaluate(row)
+                results.append(result)
+
+    logger.tick_summary(results, queue_size=ambiguous_queue.qsize())
+
+    # Process at most one queued AR trigger per tick to stay within rate limits
+    try:
+        trigger = ambiguous_queue.get_nowait()
+    except queue.Empty:
+        return
+
+    rule_id = trigger.get("rule_id", "")
+    sku_id  = trigger.get("sku_id", "")
+    platform = trigger.get("platform", "")
+    logger.rule(
+        event="PROCESSING",
+        rule_id=rule_id,
+        sku_id=sku_id,
+        platform=platform,
+        detail="→ Brain Agent",
+    )
+    invoke_brain_agent(trigger)
+    ambiguous_queue.task_done()
+
+
+# ---------------------------------------------------------------------------
+# Tick processor thread
 # ---------------------------------------------------------------------------
 
 def run_tick_processor(
@@ -39,28 +82,17 @@ def run_tick_processor(
     rules_engine: RulesEngine,
     ambiguous_queue: queue.Queue,
 ) -> None:
-    """Daemon thread: sleep → evaluate latest rows → drain ambiguous queue."""
+    """Daemon thread: fire first tick immediately, then repeat every TICK_INTERVAL_SECONDS."""
     tick_counter = 0
+
+    # First tick runs right away (simulator may not have data yet; rows will be None and skipped)
+    tick_counter += 1
+    _do_tick(tick_counter, sim, rules_engine, ambiguous_queue)
+
     while True:
         time.sleep(TICK_INTERVAL_SECONDS)
         tick_counter += 1
-        logger.tick(tick_counter)
-
-        # Evaluate the latest row for every SKU-platform pair
-        for sku_id in SKU_IDS:
-            for platform in PLATFORMS:
-                row = sim.get_latest(sku_id, platform)
-                if row is not None:
-                    rules_engine.evaluate(row)
-
-        # Drain the ambiguous queue sequentially (one Brain Agent call at a time)
-        while not ambiguous_queue.empty():
-            try:
-                trigger = ambiguous_queue.get_nowait()
-            except queue.Empty:
-                break
-            invoke_brain_agent(trigger)
-            ambiguous_queue.task_done()
+        _do_tick(tick_counter, sim, rules_engine, ambiguous_queue)
 
 
 # ---------------------------------------------------------------------------
@@ -79,8 +111,7 @@ def run_manager_cli() -> None:
             "mode": "manager",
             "natural_language_query": query.strip(),
         }
-        result = invoke_brain_agent(trigger)
-        # brain_done() already printed inside invoke_brain_agent; nothing more to do
+        invoke_brain_agent(trigger)
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +131,10 @@ def main() -> None:
     # 4. Start the data simulator
     simulator.start()
 
-    # 5. Start tick processor as a daemon thread
+    # 5. Pre-warm the Brain Agent graph (forces LLM init before first query)
+    get_brain_graph()
+
+    # 6. Start tick processor as a daemon thread
     tick_thread = threading.Thread(
         target=run_tick_processor,
         args=(simulator, rules_engine, ambiguous_queue),
@@ -108,9 +142,6 @@ def main() -> None:
         name="TickProcessor",
     )
     tick_thread.start()
-
-    # 6. Pre-warm the Brain Agent graph (forces LLM init before first query)
-    get_brain_graph()
 
     # 7. Print startup banner
     logger.startup([

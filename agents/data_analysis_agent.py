@@ -19,6 +19,7 @@ from langgraph.prebuilt import ToolNode
 from agents.state_types import DataAnalysisState
 from config import DEFAULT_HISTORY_WINDOW, LLM_MODEL_NAME, LLM_TEMPERATURE
 from utils.logger import AGENT_ANALYSIS, logger
+from utils.rate_limiter import rate_limiter
 
 # ---------------------------------------------------------------------------
 # System prompt
@@ -293,6 +294,7 @@ llm_with_tools = llm.bind_tools(tools_list)
 
 def model_node(state: DataAnalysisState) -> dict:
     """Invoke the LLM with the current message history."""
+    rate_limiter.throttle()
     response = llm_with_tools.invoke(state["messages"])
     return {"messages": [response]}
 

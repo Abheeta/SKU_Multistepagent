@@ -83,6 +83,42 @@ class AgentLogger:
         line = "─" * left + label + "─" * right
         self._print(line)
 
+    def tick_summary(self, results: list[dict], queue_size: int) -> None:
+        """Print an aggregated summary of one tick's rule evaluation results.
+
+        Args:
+            results:    List of result dicts returned by RulesEngine.evaluate().
+            queue_size: Current depth of the ambiguous trigger queue after this tick.
+        """
+        total   = len(results)
+        hr_hits = [r for r in results if r["hr"]]
+        ar_hits = [r for r in results if r["ar"]]
+        clean   = total - len(hr_hits) - len(ar_hits)
+
+        with self._lock:
+            # Counts line
+            print(
+                f"  {_GREEN}{clean}{_RESET} clean  "
+                f"{_RED}{len(hr_hits)}{_RESET} HR fired  "
+                f"{_YELLOW}{len(ar_hits)}{_RESET} AR queued  "
+                f"(queue depth: {queue_size})"
+            )
+            # HR detail lines
+            for r in hr_hits:
+                hr = r["hr"]
+                status = f"{_GREEN}✓{_RESET}" if hr["success"] else f"{_RED}✗{_RESET}"
+                params = hr.get("action_params", {})
+                detail = ""
+                if hr["action_type"] == "reprice":
+                    detail = f"  →  reprice to ${params.get('new_price', '?'):.2f}"
+                elif hr["action_type"] == "pause_campaign":
+                    detail = "  →  pause campaign"
+                print(f"  {_RULES_PREFIX} {hr['rule_id']}  {r['sku_id']} / {r['platform']}{detail}  {status}")
+            # AR detail lines
+            for r in ar_hits:
+                ar = r["ar"]
+                print(f"  {_RULES_PREFIX} {ar['rule_id']}  {r['sku_id']} / {r['platform']}  →  queued  {_YELLOW}▶{_RESET}")
+
     def startup(self, lines: list) -> None:
         border = "━" * 70
         self._print(border)

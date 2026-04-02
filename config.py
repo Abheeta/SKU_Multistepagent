@@ -13,7 +13,7 @@ MAX_APPROVAL_CYCLES: int = 3
 # LLM constants
 # ---------------------------------------------------------------------------
 
-LLM_MODEL_NAME: str = "gemini-2.0-flash"
+LLM_MODEL_NAME: str = "gemini-2.5-flash"
 LLM_TEMPERATURE: float = 0.2
 
 # ---------------------------------------------------------------------------
