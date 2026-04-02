@@ -36,12 +36,13 @@ class DataSimulator:
     # Lifecycle
     # ------------------------------------------------------------------
 
-    def start(self) -> None:
-        """Seed one initial row per SKU-platform pair, then launch the generation loop."""
+    def start(self, seed_rows: int = 50) -> None:
+        """Seed initial rows per SKU-platform pair, then launch the generation loop."""
         for sku_id in SKU_IDS:
             for platform in PLATFORMS:
-                row = self._generate_row(sku_id, platform)
-                self._buffers[(sku_id, platform)].append(row)
+                for _ in range(seed_rows):
+                    row = self._generate_row(sku_id, platform)
+                    self._buffers[(sku_id, platform)].append(row)
 
         self._running = True
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name="DataSimulator")

@@ -4,7 +4,7 @@
 # Timing / buffer constants
 # ---------------------------------------------------------------------------
 
-TICK_INTERVAL_SECONDS: int = 120
+TICK_INTERVAL_SECONDS: int = 300
 HISTORY_BUFFER_SIZE: int = 500
 DEFAULT_HISTORY_WINDOW: int = 50
 MAX_APPROVAL_CYCLES: int = 3
@@ -13,7 +13,7 @@ MAX_APPROVAL_CYCLES: int = 3
 # LLM constants
 # ---------------------------------------------------------------------------
 
-LLM_MODEL_NAME: str = "gemini-2.5-flash"
+LLM_MODEL_NAME: str = "qwen2.5:3b"
 LLM_TEMPERATURE: float = 0.2
 
 # ---------------------------------------------------------------------------

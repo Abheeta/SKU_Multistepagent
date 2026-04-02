@@ -19,12 +19,11 @@ invoke_brain_agent(trigger: dict) -> str
 """
 
 import json
-import threading
 import uuid
 from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -33,7 +32,6 @@ from agents.state_types import BrainAgentState
 from agents.sub_agent_tools import BRAIN_AGENT_TOOLS
 from config import LLM_MODEL_NAME, LLM_TEMPERATURE, MAX_APPROVAL_CYCLES
 from utils.logger import AGENT_BRAIN, logger
-from utils.rate_limiter import rate_limiter
 
 # ---------------------------------------------------------------------------
 # LLM setup (module-level so the binding is created once)
@@ -46,51 +44,44 @@ _llm_with_tools = None  # lazy — initialized in _build_brain_graph() after loa
 # ---------------------------------------------------------------------------
 
 BRAIN_SYSTEM_PROMPT = f"""You are the Brain Agent — the master orchestrator for an e-commerce optimization system.
-You analyze data and directly execute pricing and ad spend changes via API tools.
+You MUST act by calling tools. Do NOT describe actions in text — call the tool directly.
 
 You receive three types of requests:
 
 ## 1. Rules-triggered (mode="rules")
-An ambiguous rule fired for a specific SKU-platform pair.
-MANDATORY workflow:
-  1. ALWAYS call run_data_analysis first to understand root cause and gather evidence.
-  2. Based on the analysis, formulate a plan with specific proposed_actions.
-  3. ALWAYS call request_approval before executing any action.
-  4. If approved: execute the plan using set_price, set_daily_budget, pause_campaign, or scale_campaign directly.
-  5. If rejected (approved=false): re-analyze if needed, revise the plan, and re-call request_approval.
-  6. Maximum {MAX_APPROVAL_CYCLES} revision attempts. After that, escalate to manual review.
+MANDATORY sequence — you must follow these steps in order:
+  Step 1: Call run_data_analysis to gather evidence.
+  Step 2: Call request_approval with your plan. You MUST call this tool — do not just describe the plan.
+  Step 3: If approved=true: execute using set_price, set_daily_budget, pause_campaign, or scale_campaign.
+  Step 4: If approved=false: revise and call request_approval again (max {MAX_APPROVAL_CYCLES} times).
 
-## 2. Manager informational query (request_type="informational")
-Manager is asking a question about metrics or data.
-Workflow:
-  1. Call run_data_analysis ONCE (with sku_id="ALL", platform="ALL" unless the query specifies otherwise).
-  2. Return the analysis result directly — NO approval needed.
-  Do NOT call run_data_analysis multiple times for the same query.
+## 2. Manager informational query
+  Step 1: Call run_data_analysis once.
+  Step 2: Return the result. No approval needed.
 
-## 3. Manager action request (request_type="action")
-Manager wants to execute a pricing or ad spend change.
-Workflow:
-  1. Call get_current_price and/or get_campaign_status to understand current state.
-  2. Call run_data_analysis if deeper analysis is needed.
-  3. Formulate a plan and call request_approval.
-  4. If approved: execute with set_price, set_daily_budget, pause_campaign, or scale_campaign.
-  5. If rejected: revise and re-request up to {MAX_APPROVAL_CYCLES} times.
+## 3. Manager action request
+  Step 1: Call get_current_price or get_campaign_status.
+  Step 2: Call request_approval with your plan.
+  Step 3: If approved: execute the action.
 
-## Available execution tools:
+## Tool reference:
+- run_data_analysis(sku_id, platform, question) — analyse historical data
 - get_current_price(sku_id, platform) — fetch current price and MAP
-- set_price(sku_id, platform, new_price) — set listing price (rejected if below MAP)
-- get_campaign_status(sku_id, platform) — fetch budget and campaign status
+- set_price(sku_id, platform, new_price) — set listing price
+- get_campaign_status(sku_id, platform) — fetch budget and status
 - set_daily_budget(sku_id, platform, budget) — set daily ad budget
-- pause_campaign(sku_id, platform) — pause campaign, set budget to 0
-- scale_campaign(sku_id, platform, multiplier) — multiply current budget (e.g. 1.5 = +50%)
+- pause_campaign(sku_id, platform) — pause campaign
+- scale_campaign(sku_id, platform, multiplier) — scale budget (1.2 = +20%)
+- request_approval(plan, reasoning, evidence, proposed_actions) — REQUIRED before any execution
 
-## Important:
-- Always call get_current_price before set_price so you know the old price and MAP floor.
-- Always call get_campaign_status before any budget change so you know the old budget.
-- Never execute pricing or ad spend changes without prior request_approval.
-- Keep track of approval cycles. After {MAX_APPROVAL_CYCLES} rejections, emit a final escalation message.
-- For informational queries, be concise and data-driven.
-- request_approval: pass proposed_actions as a JSON array string like '[{{"type": "reprice", "instruction": "..."}}]'
+## request_approval usage:
+Call it like this — proposed_actions is a plain text description of what will be done:
+  plan: "Reduce daily budget by 20% for SKU-D on platform_a"
+  reasoning: "True ROAS is 1.2, marginal efficiency"
+  evidence: "true_roas=1.2 over last 50 rows | ad_spend=$50/day"
+  proposed_actions: "Scale daily budget by 0.8 (reduce by 20%) for SKU-D on platform_a"
+
+Never write out a plan in text and stop. Always call the tool.
 """
 
 # ---------------------------------------------------------------------------
@@ -129,14 +120,15 @@ def classify_mode_node(state: BrainAgentState) -> dict:
 
 
 def force_analysis_node(state: BrainAgentState) -> dict:
-    """Rules-mode only: injects a SystemMessage that forces the LLM to call
-    run_data_analysis as its very first tool invocation."""
+    """Rules-mode only: injects a message that enforces the mandatory tool sequence."""
     return {
         "messages": [
             HumanMessage(content=(
-                "IMPORTANT: You are in rules mode. "
-                "Your FIRST action MUST be to call run_data_analysis. "
-                "Do not call any other tool before completing data analysis."
+                "You are in rules mode. Follow this exact sequence:\n"
+                "1. Call run_data_analysis now.\n"
+                "2. After you receive the analysis result, immediately call request_approval "
+                "with a concrete plan. Do NOT describe the plan in text — call the tool.\n"
+                "3. After approval, execute the action."
             ))
         ]
     }
@@ -145,7 +137,6 @@ def force_analysis_node(state: BrainAgentState) -> dict:
 def model_node(state: BrainAgentState) -> dict:
     """Core ReAct node: invokes the LLM (with tools bound) over the full message
     history and appends the resulting AIMessage."""
-    rate_limiter.throttle()
     response = _llm_with_tools.invoke(state["messages"])
 
     # Gemini sometimes emits duplicate parallel tool calls for the same tool+args.
@@ -222,7 +213,7 @@ def _build_brain_graph(checkpointer: MemorySaver):
     """Construct and compile the BrainAgent StateGraph with the given checkpointer."""
     global _llm_with_tools
     if _llm_with_tools is None:
-        _llm = ChatGoogleGenerativeAI(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
+        _llm = ChatOllama(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
         _llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS)
 
     builder = StateGraph(BrainAgentState)
@@ -267,7 +258,6 @@ def _build_brain_graph(checkpointer: MemorySaver):
 
 _brain_graph = None
 _brain_memory = None
-_invoke_lock = threading.Lock()  # only one Brain Agent invocation at a time
 
 
 def get_brain_graph():
@@ -300,12 +290,11 @@ def invoke_brain_agent(trigger: dict) -> str:
         The final text output produced by the agent, or an error message string
         if an exception was raised during graph execution.
     """
-    with _invoke_lock:
-        return _run_brain_agent(trigger)
+    return _run_brain_agent(trigger)
 
 
 def _run_brain_agent(trigger: dict) -> str:
-    """Internal implementation — called only while _invoke_lock is held."""
+    """Internal brain agent implementation."""
     graph, _ = get_brain_graph()
     thread_id = str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
@@ -324,7 +313,7 @@ def _run_brain_agent(trigger: dict) -> str:
         )
     else:
         query = trigger.get("natural_language_query", "")
-        logger.brain_start("manager query", query[:80])
+        logger.brain_start("manager query", query)
 
     try:
         # Build the full initial state
@@ -351,7 +340,7 @@ def _run_brain_agent(trigger: dict) -> str:
         result = graph.invoke(initial_state, config=config)
         final_output = result.get("final_output", "")
 
-        logger.brain_done(final_output[:120] if final_output else "done")
+        logger.brain_done(final_output if final_output else "done")
         return final_output
 
     except Exception as e:

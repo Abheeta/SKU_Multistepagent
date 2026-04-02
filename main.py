@@ -53,25 +53,6 @@ def _do_tick(
 
     logger.tick_summary(results, queue_size=ambiguous_queue.qsize())
 
-    # Process at most one queued AR trigger per tick to stay within rate limits
-    try:
-        trigger = ambiguous_queue.get_nowait()
-    except queue.Empty:
-        return
-
-    rule_id = trigger.get("rule_id", "")
-    sku_id  = trigger.get("sku_id", "")
-    platform = trigger.get("platform", "")
-    logger.rule(
-        event="PROCESSING",
-        rule_id=rule_id,
-        sku_id=sku_id,
-        platform=platform,
-        detail="→ Brain Agent",
-    )
-    invoke_brain_agent(trigger)
-    ambiguous_queue.task_done()
-
 
 # ---------------------------------------------------------------------------
 # Tick processor thread
@@ -99,9 +80,29 @@ def run_tick_processor(
 # Manager CLI
 # ---------------------------------------------------------------------------
 
-def run_manager_cli() -> None:
-    """Main-thread loop: read manager input, route to Brain Agent, print result."""
+def run_manager_cli(ambiguous_queue: queue.Queue) -> None:
+    """Main-thread loop: drain AR queue, then read manager input."""
     while True:
+        # Process all pending ambiguous-rule triggers on the main thread so that
+        # the approval agent's input() calls don't race with the manager prompt.
+        while True:
+            try:
+                trigger = ambiguous_queue.get_nowait()
+            except queue.Empty:
+                break
+            rule_id = trigger.get("rule_id", "")
+            sku_id = trigger.get("sku_id", "")
+            platform = trigger.get("platform", "")
+            logger.rule(
+                event="PROCESSING",
+                rule_id=rule_id,
+                sku_id=sku_id,
+                platform=platform,
+                detail="→ Brain Agent",
+            )
+            invoke_brain_agent(trigger)
+            ambiguous_queue.task_done()
+
         query = logger.manager_prompt()
         if not query:
             continue
@@ -148,7 +149,7 @@ def main() -> None:
         f"Multi-Step Agent  |  model: {LLM_MODEL_NAME}  |  tick: {TICK_INTERVAL_SECONDS}s",
         f"SKUs: {' '.join(SKU_IDS)}   Platforms: {' '.join(PLATFORMS)}",
         "",
-        "[✓] Simulator started",
+        "[✓] Simulator started (50 rows pre-seeded per SKU-platform)",
         "[✓] Brain Agent pre-warmed",
         "[✓] Tick processor started",
     ])
@@ -156,7 +157,7 @@ def main() -> None:
     print("\nType a query or command. Enter \"quit\" to exit.\n")
 
     # 8. Block on the manager CLI (main thread)
-    run_manager_cli()
+    run_manager_cli(ambiguous_queue)
 
 
 if __name__ == "__main__":

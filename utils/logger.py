@@ -146,24 +146,17 @@ class AgentLogger:
         self._print(f"{prefix}{msg}")
 
     def approval_box(self, plan: str, reasoning: str, evidence: str, actions: str) -> None:
-        inner_width = 64  # inner content width (between ║ and ║)
-        top    = "  │   ╔" + "═" * 22 + " APPROVAL REQUIRED " + "═" * 23 + "╗"
-        bottom = "  │   ╚" + "═" * 64 + "╝"
-
-        def row(label: str, value: str) -> str:
-            content = f"  {label:<10}{value}"
-            # Pad to inner_width
-            padded = content.ljust(inner_width)
-            return f"  │   ║  {padded}  ║"
-
+        sep = "  │   " + "─" * 64
         lines = [
             "",
-            top,
-            row("Plan:",     plan),
-            row("Reason:",   reasoning),
-            row("Evidence:", evidence),
-            row("Actions:",  actions),
-            bottom,
+            sep,
+            f"  │   {_BOLD}APPROVAL REQUIRED{_RESET}",
+            sep,
+            f"  │   Plan:      {plan}",
+            f"  │   Reason:    {reasoning}",
+            f"  │   Evidence:  {evidence}",
+            f"  │   Actions:   {actions}",
+            sep,
             "",
         ]
         with self._lock:

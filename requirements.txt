@@ -1,5 +1,4 @@
 langgraph==0.2.55
 langchain-core==0.3.28
-langchain-google-genai==2.0.8
-google-generativeai==0.8.3
+langchain-ollama
 python-dotenv==1.0.1

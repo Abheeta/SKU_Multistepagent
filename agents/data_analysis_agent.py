@@ -11,7 +11,7 @@ from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -19,7 +19,6 @@ from langgraph.prebuilt import ToolNode
 from agents.state_types import DataAnalysisState
 from config import DEFAULT_HISTORY_WINDOW, LLM_MODEL_NAME, LLM_TEMPERATURE
 from utils.logger import AGENT_ANALYSIS, logger
-from utils.rate_limiter import rate_limiter
 
 # ---------------------------------------------------------------------------
 # System prompt
@@ -297,7 +296,7 @@ def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
 
 tools_list = [get_historical_data, calculate_stats, compare_periods, compute_metrics]
 
-llm = ChatGoogleGenerativeAI(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
+llm = ChatOllama(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
 llm_with_tools = llm.bind_tools(tools_list)
 
 # ---------------------------------------------------------------------------
@@ -307,7 +306,6 @@ llm_with_tools = llm.bind_tools(tools_list)
 
 def model_node(state: DataAnalysisState) -> dict:
     """Invoke the LLM with the current message history."""
-    rate_limiter.throttle()
     try:
         response = llm_with_tools.invoke(state["messages"])
     except Exception as exc:
@@ -433,8 +431,7 @@ def run(
             last_ai_content = msg.content if isinstance(msg.content, str) else str(msg.content)
             break
 
-    answer_preview = last_ai_content[:120].replace("\n", " ")
-    logger.done(AGENT_ANALYSIS, f"{sku_id}/{platform} — {answer_preview}", depth=1)
+    logger.done(AGENT_ANALYSIS, f"{sku_id}/{platform} — {last_ai_content}", depth=1)
 
     return {
         "answer": last_ai_content,
