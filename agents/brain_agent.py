@@ -147,6 +147,20 @@ def model_node(state: BrainAgentState) -> dict:
     history and appends the resulting AIMessage."""
     rate_limiter.throttle()
     response = _llm_with_tools.invoke(state["messages"])
+
+    # Gemini sometimes emits duplicate parallel tool calls for the same tool+args.
+    # Deduplicate by keeping only the first occurrence of each (name, args) pair.
+    if response.tool_calls:
+        seen: set = set()
+        deduped = []
+        for tc in response.tool_calls:
+            key = (tc["name"], json.dumps(tc["args"], sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                deduped.append(tc)
+        if len(deduped) < len(response.tool_calls):
+            response = response.model_copy(update={"tool_calls": deduped})
+
     return {"messages": [response]}
 
 
@@ -209,7 +223,7 @@ def _build_brain_graph(checkpointer: MemorySaver):
     global _llm_with_tools
     if _llm_with_tools is None:
         _llm = ChatGoogleGenerativeAI(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
-        _llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS, parallel_tool_calls=False)
+        _llm_with_tools = _llm.bind_tools(BRAIN_AGENT_TOOLS)
 
     builder = StateGraph(BrainAgentState)
 

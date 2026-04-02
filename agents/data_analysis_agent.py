@@ -47,7 +47,7 @@ SYSTEM_PROMPT = (
 # ---------------------------------------------------------------------------
 
 @tool
-def get_historical_data(sku_id: str, platform: str, n: int) -> list:
+def get_historical_data(sku_id: str, platform: str, n: int) -> list[dict]:
     """Retrieve historical data rows for a SKU-platform pair.
 
     Args:
@@ -60,11 +60,14 @@ def get_historical_data(sku_id: str, platform: str, n: int) -> list:
     """
     from simulator.data_simulator import simulator
 
-    return simulator.get_history(sku_id, platform, n)
+    logger.step(f"fetch history  sku={sku_id}  platform={platform}  rows={n}", depth=2)
+    rows = simulator.get_history(sku_id, platform, n)
+    logger.step(f"fetched {len(rows)} rows", depth=2)
+    return rows
 
 
 @tool
-def calculate_stats(data: list, field: str) -> dict:
+def calculate_stats(data: list[dict], field: str) -> dict:
     """Calculate descriptive statistics for a numeric field across data rows.
 
     Trend is determined by comparing the mean of the second half of the data
@@ -78,6 +81,7 @@ def calculate_stats(data: list, field: str) -> dict:
     Returns:
         A dict with keys: mean, std, min, max, trend, count.
     """
+    logger.step(f"calculate_stats  field={field}  rows={len(data)}", depth=2)
     values = [row[field] for row in data if field in row and row[field] is not None]
 
     if not values:
@@ -105,7 +109,7 @@ def calculate_stats(data: list, field: str) -> dict:
         else:
             trend = "flat"
 
-    return {
+    result = {
         "mean": mean_val,
         "std": std_val,
         "min": min_val,
@@ -113,10 +117,12 @@ def calculate_stats(data: list, field: str) -> dict:
         "trend": trend,
         "count": count,
     }
+    logger.step(f"  → {field}: mean={mean_val:.4g}  min={min_val:.4g}  max={max_val:.4g}  trend={trend}", depth=2)
+    return result
 
 
 @tool
-def compare_periods(data: list, field: str, period_a_n: int, period_b_n: int) -> dict:
+def compare_periods(data: list[dict], field: str, period_a_n: int, period_b_n: int) -> dict:
     """Compare a field's mean across two consecutive time windows.
 
     period_a_n is the recent window (last N rows); period_b_n is the older window
@@ -131,6 +137,7 @@ def compare_periods(data: list, field: str, period_a_n: int, period_b_n: int) ->
     Returns:
         A dict with keys: recent_mean, older_mean, delta, delta_pct, direction.
     """
+    logger.step(f"compare_periods  field={field}  recent={period_a_n}  older={period_b_n}  rows={len(data)}", depth=2)
     values = [row[field] for row in data if field in row and row[field] is not None]
 
     if len(values) < period_a_n + period_b_n:
@@ -173,6 +180,8 @@ def compare_periods(data: list, field: str, period_a_n: int, period_b_n: int) ->
     else:
         direction = "flat"
 
+    pct_str = f"{delta_pct:+.2f}%" if delta_pct is not None else "n/a"
+    logger.step(f"  → {field}: recent={recent_mean:.4g}  older={older_mean:.4g}  Δ={pct_str}  {direction}", depth=2)
     return {
         "recent_mean": recent_mean,
         "older_mean": older_mean,
@@ -183,7 +192,7 @@ def compare_periods(data: list, field: str, period_a_n: int, period_b_n: int) ->
 
 
 @tool
-def compute_metrics(data: list, metrics: list) -> dict:
+def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
     """Compute one or more business metrics from historical data rows.
 
     Supported metrics:
@@ -226,6 +235,7 @@ def compute_metrics(data: list, metrics: list) -> dict:
             return None
         return statistics.mean(products)
 
+    logger.step(f"compute_metrics  metrics={metrics}  rows={len(data)}", depth=2)
     result: dict = {}
 
     for metric in metrics:
@@ -275,6 +285,9 @@ def compute_metrics(data: list, metrics: list) -> dict:
         else:
             result[metric] = None  # Unknown metric
 
+    for k, v in result.items():
+        val_str = f"{v:.4g}" if isinstance(v, float) else str(v)
+        logger.step(f"  → {k} = {val_str}", depth=2)
     return result
 
 
@@ -295,7 +308,11 @@ llm_with_tools = llm.bind_tools(tools_list)
 def model_node(state: DataAnalysisState) -> dict:
     """Invoke the LLM with the current message history."""
     rate_limiter.throttle()
-    response = llm_with_tools.invoke(state["messages"])
+    try:
+        response = llm_with_tools.invoke(state["messages"])
+    except Exception as exc:
+        logger.error(AGENT_ANALYSIS, f"LLM call failed: {exc}", depth=1)
+        raise
     return {"messages": [response]}
 
 
@@ -391,17 +408,23 @@ def run(
     }
 
     logger.start(AGENT_ANALYSIS, f"{sku_id}/{platform} — {question}", depth=1)
+    logger.step(f"query: {question}", depth=2)
 
     graph = build_graph()
     config = {"configurable": {"thread_id": thread_id}}
-    result_state = graph.invoke(initial_state, config=config)
 
-    # Log each tool call that was made
-    for msg in result_state["messages"]:
-        if hasattr(msg, "tool_calls") and msg.tool_calls:
-            for tc in msg.tool_calls:
-                tool_name = tc.get("name", "unknown_tool") if isinstance(tc, dict) else getattr(tc, "name", "unknown_tool")
-                logger.step(f"tool call: {tool_name}", depth=2)
+    try:
+        result_state = graph.invoke(initial_state, config=config)
+    except Exception as exc:
+        logger.error(AGENT_ANALYSIS, f"graph.invoke failed: {exc}", depth=1)
+        return {
+            "answer": f"error: {exc}",
+            "root_cause": "",
+            "key_evidence": [],
+            "confidence": "",
+            "recommended_levers": [],
+            "metrics": {},
+        }
 
     # Find the last AIMessage for the final answer
     last_ai_content = ""
@@ -410,7 +433,8 @@ def run(
             last_ai_content = msg.content if isinstance(msg.content, str) else str(msg.content)
             break
 
-    logger.done(AGENT_ANALYSIS, f"{sku_id}/{platform} — analysis complete", depth=1)
+    answer_preview = last_ai_content[:120].replace("\n", " ")
+    logger.done(AGENT_ANALYSIS, f"{sku_id}/{platform} — {answer_preview}", depth=1)
 
     return {
         "answer": last_ai_content,

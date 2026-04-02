@@ -37,7 +37,12 @@ class DataSimulator:
     # ------------------------------------------------------------------
 
     def start(self) -> None:
-        """Launch the generation loop in a daemon thread."""
+        """Seed one initial row per SKU-platform pair, then launch the generation loop."""
+        for sku_id in SKU_IDS:
+            for platform in PLATFORMS:
+                row = self._generate_row(sku_id, platform)
+                self._buffers[(sku_id, platform)].append(row)
+
         self._running = True
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name="DataSimulator")
         self._thread.start()
