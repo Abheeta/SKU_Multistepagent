@@ -36,7 +36,9 @@ SYSTEM_PROMPT = (
     "  - Format your response with clear sections: "
     "root_cause, key_evidence, confidence, recommended_levers.\n\n"
     "When asked about metrics or general queries:\n"
-    "  - Use the compute_metrics or calculate_stats tools to obtain actual values.\n"
+    "  - Use compute_metrics for aggregate metrics across all rows.\n"
+    "  - Use compute_metrics_by_sku when asked to compare SKUs or break down metrics per SKU.\n"
+    "  - 'contribution_margin' metric = mean(net_realized_price - landed_cost) per row.\n"
     "  - Report the metric values and provide a concise narrative summary.\n\n"
     "Keep responses factual, concise, and grounded in the data you retrieve from tools."
 )
@@ -190,38 +192,18 @@ def compare_periods(data: list[dict], field: str, period_a_n: int, period_b_n: i
     }
 
 
-@tool
-def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
-    """Compute one or more business metrics from historical data rows.
-
-    Supported metrics:
-      - roas: mean(net_realized_price * sales_velocity) / mean(ad_spend_per_sku)
-      - true_roas: mean(contribution_margin * sales_velocity) / mean(ad_spend_per_sku)
-      - gross_revenue: mean(net_realized_price * sales_velocity)
-      - gross_margin_pct: (mean(net_realized_price) - mean(landed_cost)) / mean(net_realized_price) * 100
-      - contribution_margin_pct: mean(contribution_margin) / mean(net_realized_price) * 100
-      - ad_spend_pct: mean(ad_spend_per_sku) / mean(net_realized_price) * 100
-      - pre_ad_margin_pct: mean(pre_ad_contribution_margin) / mean(net_realized_price) * 100
-
-    Args:
-        data: List of data row dicts.
-        metrics: List of metric name strings to compute.
-
-    Returns:
-        A dict mapping each requested metric name to its computed value (or None
-        if denominator is zero or data is missing).
-    """
+def _compute_metrics_for_rows(data: list[dict], metrics: list[str]) -> dict:
+    """Core metric computation for a list of rows. Used by both compute_metrics
+    and compute_metrics_by_sku so the formulas live in one place."""
 
     def safe_div(numerator, denominator):
-        if denominator == 0 or denominator is None:
+        if denominator is None or denominator == 0:
             return None
         return numerator / denominator
 
     def field_mean(field: str):
         values = [row[field] for row in data if field in row and row[field] is not None]
-        if not values:
-            return None
-        return statistics.mean(values)
+        return statistics.mean(values) if values else None
 
     def product_mean(field_a: str, field_b: str):
         products = [
@@ -230,20 +212,37 @@ def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
             if field_a in row and field_b in row
             and row[field_a] is not None and row[field_b] is not None
         ]
-        if not products:
-            return None
-        return statistics.mean(products)
+        return statistics.mean(products) if products else None
 
-    logger.step(f"compute_metrics  metrics={metrics}  rows={len(data)}", depth=2)
+    def computed_field_mean(compute_fn):
+        """Mean over per-row computed values."""
+        values = []
+        for row in data:
+            try:
+                v = compute_fn(row)
+                if v is not None:
+                    values.append(v)
+            except (KeyError, TypeError, ZeroDivisionError):
+                pass
+        return statistics.mean(values) if values else None
+
     result: dict = {}
 
     for metric in metrics:
-        if metric == "roas":
+        if metric == "contribution_margin":
+            # Explicit formula: net_realized_price - landed_cost, averaged over rows
+            result["contribution_margin"] = computed_field_mean(
+                lambda r: r["net_realized_price"] - r["landed_cost"]
+                if "net_realized_price" in r and "landed_cost" in r else None
+            )
+
+        elif metric == "roas":
             numerator = product_mean("net_realized_price", "sales_velocity")
             denominator = field_mean("ad_spend_per_sku")
             result["roas"] = safe_div(numerator, denominator)
 
         elif metric == "true_roas":
+            # Uses the stored contribution_margin field (post-fees margin)
             numerator = product_mean("contribution_margin", "sales_velocity")
             denominator = field_mean("ad_spend_per_sku")
             result["true_roas"] = safe_div(numerator, denominator)
@@ -257,36 +256,110 @@ def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
             if mean_price is None or mean_cost is None:
                 result["gross_margin_pct"] = None
             else:
-                result["gross_margin_pct"] = safe_div(
-                    (mean_price - mean_cost), mean_price
-                )
-                if result["gross_margin_pct"] is not None:
-                    result["gross_margin_pct"] *= 100
+                v = safe_div(mean_price - mean_cost, mean_price)
+                result["gross_margin_pct"] = v * 100 if v is not None else None
 
         elif metric == "contribution_margin_pct":
             mean_cm = field_mean("contribution_margin")
             mean_price = field_mean("net_realized_price")
-            value = safe_div(mean_cm, mean_price)
-            result["contribution_margin_pct"] = value * 100 if value is not None else None
+            v = safe_div(mean_cm, mean_price)
+            result["contribution_margin_pct"] = v * 100 if v is not None else None
 
         elif metric == "ad_spend_pct":
             mean_ad = field_mean("ad_spend_per_sku")
             mean_price = field_mean("net_realized_price")
-            value = safe_div(mean_ad, mean_price)
-            result["ad_spend_pct"] = value * 100 if value is not None else None
+            v = safe_div(mean_ad, mean_price)
+            result["ad_spend_pct"] = v * 100 if v is not None else None
 
         elif metric == "pre_ad_margin_pct":
             mean_pre_ad = field_mean("pre_ad_contribution_margin")
             mean_price = field_mean("net_realized_price")
-            value = safe_div(mean_pre_ad, mean_price)
-            result["pre_ad_margin_pct"] = value * 100 if value is not None else None
+            v = safe_div(mean_pre_ad, mean_price)
+            result["pre_ad_margin_pct"] = v * 100 if v is not None else None
+
+        elif metric == "ad_spend":
+            result["ad_spend"] = field_mean("ad_spend_per_sku")
+
+        elif metric == "net_realized_price":
+            result["net_realized_price"] = field_mean("net_realized_price")
+
+        elif metric == "sales_velocity":
+            result["sales_velocity"] = field_mean("sales_velocity")
 
         else:
-            result[metric] = None  # Unknown metric
+            result[metric] = None  # unknown metric
 
+    return result
+
+
+@tool
+def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
+    """Compute one or more business metrics aggregated across all rows.
+
+    Supported metrics:
+      - contribution_margin: mean(net_realized_price - landed_cost)  [absolute $]
+      - roas: mean(net_realized_price * sales_velocity) / mean(ad_spend_per_sku)
+      - true_roas: mean(contribution_margin * sales_velocity) / mean(ad_spend_per_sku)
+      - gross_revenue: mean(net_realized_price * sales_velocity)
+      - gross_margin_pct: (mean(net_realized_price) - mean(landed_cost)) / mean(net_realized_price) * 100
+      - contribution_margin_pct: mean(contribution_margin) / mean(net_realized_price) * 100
+      - ad_spend_pct: mean(ad_spend_per_sku) / mean(net_realized_price) * 100
+      - pre_ad_margin_pct: mean(pre_ad_contribution_margin) / mean(net_realized_price) * 100
+      - ad_spend: mean(ad_spend_per_sku)  [absolute $]
+      - net_realized_price: mean(net_realized_price)  [absolute $]
+      - sales_velocity: mean(sales_velocity)
+
+    Args:
+        data: List of data row dicts.
+        metrics: List of metric name strings to compute.
+
+    Returns:
+        A dict mapping each metric name to its computed value (or None if
+        data is missing or denominator is zero).
+    """
+    logger.step(f"compute_metrics  metrics={metrics}  rows={len(data)}", depth=2)
+    result = _compute_metrics_for_rows(data, metrics)
     for k, v in result.items():
         val_str = f"{v:.4g}" if isinstance(v, float) else str(v)
         logger.step(f"  → {k} = {val_str}", depth=2)
+    return result
+
+
+@tool
+def compute_metrics_by_sku(data: list[dict], metrics: list[str]) -> dict:
+    """Compute one or more business metrics broken down per SKU.
+
+    Groups all rows by sku_id, then applies the same metric formulas as
+    compute_metrics to each group independently.
+
+    Supported metrics: same list as compute_metrics.
+
+    Args:
+        data: List of data row dicts (may contain multiple SKUs).
+        metrics: List of metric name strings to compute.
+
+    Returns:
+        A dict of {sku_id: {metric: value}} for every SKU found in data.
+    """
+    # Group rows by sku_id
+    groups: dict[str, list[dict]] = {}
+    for row in data:
+        sku = row.get("sku_id", "UNKNOWN")
+        groups.setdefault(sku, []).append(row)
+
+    logger.step(
+        f"compute_metrics_by_sku  metrics={metrics}  skus={list(groups.keys())}  rows={len(data)}",
+        depth=2,
+    )
+
+    result: dict = {}
+    for sku_id, rows in groups.items():
+        sku_result = _compute_metrics_for_rows(rows, metrics)
+        result[sku_id] = sku_result
+        for k, v in sku_result.items():
+            val_str = f"{v:.4g}" if isinstance(v, float) else str(v)
+            logger.step(f"  [{sku_id}] {k} = {val_str}", depth=2)
+
     return result
 
 
@@ -294,7 +367,7 @@ def compute_metrics(data: list[dict], metrics: list[str]) -> dict:
 # LLM + tools setup
 # ---------------------------------------------------------------------------
 
-tools_list = [get_historical_data, calculate_stats, compare_periods, compute_metrics]
+tools_list = [get_historical_data, calculate_stats, compare_periods, compute_metrics, compute_metrics_by_sku]
 
 llm = ChatOllama(model=LLM_MODEL_NAME, temperature=LLM_TEMPERATURE)
 llm_with_tools = llm.bind_tools(tools_list)

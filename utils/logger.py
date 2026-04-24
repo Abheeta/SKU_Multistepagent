@@ -172,18 +172,16 @@ class AgentLogger:
     def brain_error(self, msg: str) -> None:
         self._print(f"\n{_agent_label(AGENT_BRAIN)} {_SYM_ERROR}  {msg}")
 
-    def manager_prompt(self) -> str:
+    def print_manager_prompt(self) -> None:
         with self._lock:
             print()
             sys.stdout.write("[Manager] > ")
             sys.stdout.flush()
-        return input()
 
-    def approval_prompt(self, attempt: int, max_attempts: int) -> str:
+    def print_approval_prompt(self, attempt: int, max_attempts: int) -> None:
         with self._lock:
             sys.stdout.write(f"  │   [Manager approval] approve / reject / ask  (attempt {attempt}/{max_attempts}) > ")
             sys.stdout.flush()
-        return input()
 
 
 # Module-level singleton

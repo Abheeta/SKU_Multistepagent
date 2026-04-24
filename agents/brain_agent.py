@@ -53,7 +53,12 @@ MANDATORY sequence — you must follow these steps in order:
   Step 1: Call run_data_analysis to gather evidence.
   Step 2: Call request_approval with your plan. You MUST call this tool — do not just describe the plan.
   Step 3: If approved=true: execute using set_price, set_daily_budget, pause_campaign, or scale_campaign.
-  Step 4: If approved=false: revise and call request_approval again (max {MAX_APPROVAL_CYCLES} times).
+  Step 4: If approved=false AND revision_reason does NOT contain "do not execute":
+            revise your plan and call request_approval again (max {MAX_APPROVAL_CYCLES} total attempts).
+          If revision_reason contains "do not execute" or "do not retry":
+            STOP IMMEDIATELY. Do NOT call request_approval again. Do NOT call any execution tools
+            (set_price, set_daily_budget, pause_campaign, scale_campaign). Return a final message
+            stating the plan was rejected after the maximum number of attempts.
 
 ## 2. Manager informational query
   Step 1: Call run_data_analysis once.
@@ -316,6 +321,9 @@ def _run_brain_agent(trigger: dict) -> str:
         logger.brain_start("manager query", query)
 
     try:
+        from agents.sub_agent_tools import reset_approval_counter
+        reset_approval_counter()
+
         # Build the full initial state
         initial_state: BrainAgentState = {
             "messages": [SystemMessage(content=BRAIN_SYSTEM_PROMPT)],

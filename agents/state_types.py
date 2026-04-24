@@ -66,34 +66,6 @@ class DataAnalysisState(TypedDict):
     time_range: str
 
 
-class RepricingAgentState(TypedDict):
-    messages: Annotated[list[BaseMessage], operator.add]
-    sku_id: str
-    platform: str
-    instruction: str
-    current_data: dict[str, Any]
-    # Outputs
-    action_taken: str
-    old_price: float
-    new_price: float
-    success: bool
-    notes: str
-
-
-class AdSpendAgentState(TypedDict):
-    messages: Annotated[list[BaseMessage], operator.add]
-    sku_id: str
-    platform: str
-    instruction: str
-    current_data: dict[str, Any]
-    # Outputs
-    action_taken: str
-    old_budget: float
-    new_budget: float
-    success: bool
-    notes: str
-
-
 class ApprovalState(TypedDict):
     messages: Annotated[list[BaseMessage], operator.add]
     plan: str

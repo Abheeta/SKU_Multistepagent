@@ -7,10 +7,15 @@ Threading model
 ---------------
   * DataSimulator._run_loop()  (daemon) — generates rows every TICK_INTERVAL_SECONDS
   * run_tick_processor()       (daemon) — reads latest rows, evaluates rules, drains queue
-  * Main thread                         — runs run_manager_cli(), blocks on input()
+  * _ar_worker()               (daemon) — processes ambiguous-rule triggers sequentially
+  * _stdin_reader()            (daemon) — reads raw stdin lines into stdin_q
+  * Manager query threads      (daemon) — one per manager query, short-lived
+  * Main thread                         — routing loop: dispatches stdin_q lines to
+                                          approval gate or brain agent
 """
 
 import queue
+import sys
 import threading
 import time
 
@@ -31,7 +36,7 @@ from utils.logger import logger
 
 
 # ---------------------------------------------------------------------------
-# Tick logic (shared between first tick and the recurring loop)
+# Tick logic
 # ---------------------------------------------------------------------------
 
 def _do_tick(
@@ -40,17 +45,13 @@ def _do_tick(
     rules_engine: RulesEngine,
     ambiguous_queue: queue.Queue,
 ) -> None:
-    """Evaluate all SKU-platform rows, print aggregated summary, process one AR trigger."""
     logger.tick(tick_counter)
-
     results = []
     for sku_id in SKU_IDS:
         for platform in PLATFORMS:
             row = sim.get_latest(sku_id, platform)
             if row is not None:
-                result = rules_engine.evaluate(row)
-                results.append(result)
-
+                results.append(rules_engine.evaluate(row))
     logger.tick_summary(results, queue_size=ambiguous_queue.qsize())
 
 
@@ -63,13 +64,9 @@ def run_tick_processor(
     rules_engine: RulesEngine,
     ambiguous_queue: queue.Queue,
 ) -> None:
-    """Daemon thread: fire first tick immediately, then repeat every TICK_INTERVAL_SECONDS."""
     tick_counter = 0
-
-    # First tick runs right away (simulator may not have data yet; rows will be None and skipped)
     tick_counter += 1
     _do_tick(tick_counter, sim, rules_engine, ambiguous_queue)
-
     while True:
         time.sleep(TICK_INTERVAL_SECONDS)
         tick_counter += 1
@@ -77,42 +74,128 @@ def run_tick_processor(
 
 
 # ---------------------------------------------------------------------------
-# Manager CLI
+# AR worker thread
+# ---------------------------------------------------------------------------
+
+def _ar_worker(ambiguous_queue: queue.Queue) -> None:
+    """Daemon thread: process AR triggers one at a time."""
+    while True:
+        trigger = ambiguous_queue.get()
+        logger.rule(
+            event="PROCESSING",
+            rule_id=trigger.get("rule_id", ""),
+            sku_id=trigger.get("sku_id", ""),
+            platform=trigger.get("platform", ""),
+            detail="→ Brain Agent",
+        )
+        invoke_brain_agent(trigger)
+        ambiguous_queue.task_done()
+
+
+# ---------------------------------------------------------------------------
+# Stdin reader thread
+# ---------------------------------------------------------------------------
+
+def _stdin_reader(stdin_q: queue.Queue) -> None:
+    """Daemon thread: read raw lines from stdin into stdin_q.
+
+    Using sys.stdin.readline() instead of input() so we never block the
+    routing loop and avoid interleaved input() calls from multiple threads.
+    """
+    while True:
+        try:
+            line = sys.stdin.readline()
+        except Exception:
+            break
+        if not line:          # EOF
+            stdin_q.put(None)
+            break
+        stdin_q.put(line.rstrip("\n"))
+
+
+# ---------------------------------------------------------------------------
+# Manager CLI — routing loop
 # ---------------------------------------------------------------------------
 
 def run_manager_cli(ambiguous_queue: queue.Queue) -> None:
-    """Main-thread loop: drain AR queue, then read manager input."""
-    while True:
-        # Process all pending ambiguous-rule triggers on the main thread so that
-        # the approval agent's input() calls don't race with the manager prompt.
-        while True:
-            try:
-                trigger = ambiguous_queue.get_nowait()
-            except queue.Empty:
-                break
-            rule_id = trigger.get("rule_id", "")
-            sku_id = trigger.get("sku_id", "")
-            platform = trigger.get("platform", "")
-            logger.rule(
-                event="PROCESSING",
-                rule_id=rule_id,
-                sku_id=sku_id,
-                platform=platform,
-                detail="→ Brain Agent",
-            )
-            invoke_brain_agent(trigger)
-            ambiguous_queue.task_done()
+    """Main-thread routing loop.
 
-        query = logger.manager_prompt()
-        if not query:
+    Reads stdin via a dedicated thread and routes each line to either:
+      * the pending approval gate (if an AR is waiting for approve/reject), or
+      * the brain agent (manager query mode).
+
+    The approval box and prompt are displayed here — on the main thread —
+    so they never race with the stdin reader. AR triggers are processed on
+    _ar_worker, which blocks in run_approval() until we call provide_response().
+    """
+    from agents.approval_agent import get_pending, provide_response
+
+    stdin_q: queue.Queue = queue.Queue()
+    threading.Thread(target=_stdin_reader, args=(stdin_q,), daemon=True, name="StdinReader").start()
+    threading.Thread(target=_ar_worker, args=(ambiguous_queue,), daemon=True, name="ARWorker").start()
+
+    # Track what's currently shown so we only reprint prompts on changes.
+    _shown: dict = {"approval_attempt": -1, "manager": False}
+
+    def _refresh_prompt() -> None:
+        pending = get_pending()
+        if pending is not None:
+            if _shown["approval_attempt"] != pending.attempt:
+                # Show the full approval box + prompt (only once per attempt).
+                logger.approval_box(
+                    plan=pending.plan,
+                    reasoning=pending.reasoning,
+                    evidence=pending.evidence,
+                    actions=pending.actions,
+                )
+                logger.print_approval_prompt(pending.attempt, pending.max_attempts)
+                _shown["approval_attempt"] = pending.attempt
+                _shown["manager"] = False
+        else:
+            if not _shown["manager"]:
+                logger.print_manager_prompt()
+                _shown["manager"] = True
+                _shown["approval_attempt"] = -1
+
+    _refresh_prompt()
+
+    while True:
+        try:
+            line = stdin_q.get(timeout=0.15)
+        except queue.Empty:
+            _refresh_prompt()
             continue
-        if query.strip().lower() == "quit":
+
+        if line is None:          # EOF — treat as quit
             break
-        trigger = {
-            "mode": "manager",
-            "natural_language_query": query.strip(),
-        }
-        invoke_brain_agent(trigger)
+        if line.strip().lower() == "quit":
+            break
+
+        # Reset shown state; we'll reprint the right prompt after handling.
+        _shown["manager"] = False
+        _shown["approval_attempt"] = -1
+
+        pending = get_pending()
+        if pending is not None:
+            # Deliver the manager's response to the waiting AR thread.
+            provide_response(line)
+            # Brief pause so the AR thread can log its result before we reprint.
+            time.sleep(0.1)
+            _refresh_prompt()
+        elif line.strip():
+            # Run as a manager query in a background thread so the routing
+            # loop stays responsive if another AR arrives mid-query.
+            def _run_query(q: str) -> None:
+                invoke_brain_agent({"mode": "manager", "natural_language_query": q})
+                _shown["manager"] = False   # trigger prompt reprint after output
+            threading.Thread(
+                target=_run_query,
+                args=(line.strip(),),
+                daemon=True,
+                name="ManagerQuery",
+            ).start()
+        else:
+            _refresh_prompt()
 
 
 # ---------------------------------------------------------------------------
@@ -120,22 +203,13 @@ def run_manager_cli(ambiguous_queue: queue.Queue) -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    # 1. Load environment variables (.env → GOOGLE_API_KEY)
     load_dotenv()
 
-    # 2. Shared queue for ambiguous rule triggers
     ambiguous_queue: queue.Queue = queue.Queue()
-
-    # 3. Rules engine (injected with API singletons and the queue)
     rules_engine = RulesEngine(repricing_api, ad_spend_api, ambiguous_queue)
-
-    # 4. Start the data simulator
     simulator.start()
-
-    # 5. Pre-warm the Brain Agent graph (forces LLM init before first query)
     get_brain_graph()
 
-    # 6. Start tick processor as a daemon thread
     tick_thread = threading.Thread(
         target=run_tick_processor,
         args=(simulator, rules_engine, ambiguous_queue),
@@ -144,7 +218,6 @@ def main() -> None:
     )
     tick_thread.start()
 
-    # 7. Print startup banner
     logger.startup([
         f"Multi-Step Agent  |  model: {LLM_MODEL_NAME}  |  tick: {TICK_INTERVAL_SECONDS}s",
         f"SKUs: {' '.join(SKU_IDS)}   Platforms: {' '.join(PLATFORMS)}",
@@ -156,7 +229,6 @@ def main() -> None:
 
     print("\nType a query or command. Enter \"quit\" to exit.\n")
 
-    # 8. Block on the manager CLI (main thread)
     run_manager_cli(ambiguous_queue)
 
 

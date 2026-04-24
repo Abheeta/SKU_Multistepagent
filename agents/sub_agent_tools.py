@@ -3,6 +3,14 @@ import uuid
 from langchain_core.tools import tool
 from utils.logger import AGENT_ADSPEND, AGENT_REPRICE, logger
 
+# Tracks how many times request_approval has been called in the current brain-agent run.
+_approval_attempt = 0
+
+
+def reset_approval_counter() -> None:
+    global _approval_attempt
+    _approval_attempt = 0
+
 
 @tool
 def run_data_analysis(sku_id: str, platform: str, question: str, context_row: str = "") -> str:
@@ -189,8 +197,11 @@ def request_approval(plan: str, reasoning: str, evidence: str, proposed_actions:
     Returns:
         A JSON string with {approved: bool, revision_reason: str}.
     """
+    global _approval_attempt
     from agents.approval_agent import run_approval
+    from config import MAX_APPROVAL_CYCLES
 
+    _approval_attempt += 1
     thread_id = str(uuid.uuid4())
     evidence_list = [e.strip() for e in evidence.replace("|", ",").split(",") if e.strip()]
 
@@ -200,7 +211,16 @@ def request_approval(plan: str, reasoning: str, evidence: str, proposed_actions:
         evidence=evidence_list,
         proposed_actions=proposed_actions,
         thread_id=thread_id,
+        attempt=_approval_attempt,
     )
+
+    # When the limit is hit, override the reason so the LLM knows to stop
+    # and — crucially — NOT execute any actions.
+    if _approval_attempt >= MAX_APPROVAL_CYCLES and not result["approved"]:
+        result["revision_reason"] = (
+            "max approval attempts reached — do not retry, do not execute the action"
+        )
+
     return json.dumps(result)
 
 
